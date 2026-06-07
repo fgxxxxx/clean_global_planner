@@ -5,9 +5,9 @@
  */
 #include "clean_global_planner/coverage_planner.hpp"
 #include <ros/ros.h>
-#include <hantewin_util/logsend/logsend.h>
 #include <climits>
 #include <cmath>
+#include <map>
 
 namespace coverageplanner
 {
@@ -203,13 +203,12 @@ namespace coverageplanner
         std::vector<CellNode> cell_graph = constructCellGraph(map, wall_contours,
                                                               obstacle_contours, wall, obstacles);
 
-        // 2026-04-12, HTW_FGX, new add, clear invalid cell
-        int valid_count = cleanInvalidCells(cell_graph);
+        int valid_count = normalizeCellGraph(cell_graph);
 
         // 2025-12-04， HTW_FGX, new add 检查cell_graph
         if (valid_count == 0)
         {
-            ROS_ERROR("[Phase1][%s] No invalid cells generated! Try to create default cell.", direction_name.c_str());
+            ROS_ERROR("[Phase1][%s] No valid cells generated! Try to create default cell.", direction_name.c_str());
             CellNode default_cell;
             default_cell.cellIndex = 0;
 
@@ -236,12 +235,6 @@ namespace coverageplanner
                 valid_count = 1;
                 ROS_INFO("[Phase1][%s] Create a default cell success.", direction_name.c_str());
             }
-        }
-
-        if (valid_count < (int)cell_graph.size())
-        {
-            ROS_WARN("[Phase1][%s] Removed %zu invalid cells, remaining %d valid cells",
-                     direction_name.c_str(), cell_graph.size() - valid_count, valid_count);
         }
 
         if (cell_graph.empty())
@@ -404,133 +397,162 @@ namespace coverageplanner
         ROS_INFO("path.size(): %zu", result.path.size());
     }
 
-    int CoveragePlanner::cleanInvalidCells(std::vector<CellNode>& cell_graph)
+    int CoveragePlanner::normalizeCellGraph(std::vector<CellNode>& cell_graph)
     {
         if (cell_graph.empty())
         {
-            ROS_WARN("[cleanInvalidCells] Cell graph is empty, nothing to clean");
+            ROS_WARN("[normalizeCellGraph] Cell graph is empty, nothing to normalize");
             return 0;
         }
-        
-        // 标记需要删除的cell
-        std::vector<bool> to_delete(cell_graph.size(), false);
-        int invalid_count = 0;
-        
-        // 找出所有无效的cell
-        for (size_t i = 0; i < cell_graph.size(); ++i)
-        {
-            bool is_invalid = false;
-            if (cell_graph[i].ceiling.empty() || cell_graph[i].floor.empty())
-            {
-                ROS_ERROR("[cleanInvalidCells] Cell %zu has invalid geometry (empty ceiling/floor)!", i);
-                is_invalid = true;
-            }
-            else if (cell_graph[i].ceiling.size() != cell_graph[i].floor.size())
-            {
-                ROS_ERROR("[cleanInvalidCells] Cell %zu ceiling size (%zu) != floor size (%zu)",
-                          i, cell_graph[i].ceiling.size(), cell_graph[i].floor.size());
-                is_invalid = true;
-            }
-            
-            if (is_invalid)
-            {
-                to_delete[i] = true;
-                invalid_count++;
-                ROS_WARN("[cleanInvalidCells] Marking cell %zu for deletion", i);
-            }
-        }
-        
-        if (invalid_count == 0)
-        {
-            ROS_INFO("[cleanInvalidCells] No invalid cells found");
-            return cell_graph.size();
-        }
-        
-        ROS_WARN("[cleanInvalidCells] Found %d invalid cells out of %zu total cells", 
-                 invalid_count, cell_graph.size());
-        
-        // 创建新旧索引的映射
-        std::vector<int> old_to_new(cell_graph.size(), -1);
+
+        const size_t original_count = cell_graph.size();
+        std::vector<int> old_to_new(original_count, -1);
         std::vector<CellNode> cleaned_graph;
-        
-        // 操作1复制有效的cell并建立索引映射
-        for (size_t i = 0; i < cell_graph.size(); ++i)
+        cleaned_graph.reserve(original_count);
+        size_t repaired_count = 0;
+
+        for (size_t old_idx = 0; old_idx < original_count; ++old_idx)
         {
-            if (!to_delete[i])
+            const CellNode& source = cell_graph[old_idx];
+            std::map<int, int> ceiling_by_x;
+            std::map<int, int> floor_by_x;
+
+            for (const Point2D& point : source.ceiling)
             {
-                old_to_new[i] = cleaned_graph.size();
-                CellNode new_cell = cell_graph[i];
-                new_cell.cellIndex = cleaned_graph.size();  // 更新索引
-                new_cell.neighbor_indices.clear();  // 清空邻居后续重新构建
-                cleaned_graph.emplace_back(new_cell);
-            }
-        }
-        
-        ROS_INFO("[cleanInvalidCells] Created cleaned graph with %zu cells", cleaned_graph.size());
-        
-        // 操作2重建邻居关系
-        for (size_t old_idx = 0; old_idx < cell_graph.size(); ++old_idx)
-        {
-            if (to_delete[old_idx]) continue;
-            
-            int new_idx = old_to_new[old_idx];
-            if (new_idx < 0 || new_idx >= (int)cleaned_graph.size())
-            {
-                ROS_ERROR("[cleanInvalidCells] Invalid mapping for old index %zu", old_idx);
-                continue;
-            }
-            
-            // 处理所有邻居
-            for (int neighbor_old_idx : cell_graph[old_idx].neighbor_indices)
-            {
-                // 检查邻居索引有效性
-                if (neighbor_old_idx < 0 || neighbor_old_idx >= (int)cell_graph.size())
+                auto inserted = ceiling_by_x.emplace(point.x, point.y);
+                if (!inserted.second)
                 {
-                    ROS_WARN("[cleanInvalidCells] Cell %zu has invalid neighbor index %d, skipping",
-                             old_idx, neighbor_old_idx);
+                    inserted.first->second = std::min(inserted.first->second, point.y);
+                }
+            }
+
+            for (const Point2D& point : source.floor)
+            {
+                auto inserted = floor_by_x.emplace(point.x, point.y);
+                if (!inserted.second)
+                {
+                    inserted.first->second = std::max(inserted.first->second, point.y);
+                }
+            }
+
+            std::vector<std::pair<Point2D, Point2D>> columns;
+            for (const auto& ceiling_entry : ceiling_by_x)
+            {
+                const auto floor_it = floor_by_x.find(ceiling_entry.first);
+                if (floor_it != floor_by_x.end() &&
+                    ceiling_entry.second <= floor_it->second)
+                {
+                    columns.emplace_back(
+                        Point2D(ceiling_entry.first, ceiling_entry.second),
+                        Point2D(ceiling_entry.first, floor_it->second));
+                }
+            }
+
+            size_t best_begin = 0;
+            size_t best_size = 0;
+            size_t run_begin = 0;
+            for (size_t i = 0; i <= columns.size(); ++i)
+            {
+                if (i < columns.size() &&
+                    (i == run_begin ||
+                     columns[i].first.x == columns[i - 1].first.x + 1))
+                {
                     continue;
                 }
-                
-                // 如果邻居有效，将其新索引添加到邻居列表
-                if (!to_delete[neighbor_old_idx])
+
+                const size_t run_size = i - run_begin;
+                if (run_size > best_size)
                 {
-                    int neighbor_new_idx = old_to_new[neighbor_old_idx];
-                    if (neighbor_new_idx >= 0 && neighbor_new_idx < (int)cleaned_graph.size())
-                    {
-                        // 避免重复添加相同的邻居
-                        auto& neighbors = cleaned_graph[new_idx].neighbor_indices;
-                        if (std::find(neighbors.begin(), neighbors.end(), neighbor_new_idx) == neighbors.end())
-                        {
-                            cleaned_graph[new_idx].neighbor_indices.emplace_back(neighbor_new_idx);
-                        }
-                    }
+                    best_begin = run_begin;
+                    best_size = run_size;
                 }
+                run_begin = i;
             }
-        }
-        
-        // 验证清理后的graph中所有cell的邻居索引都有效
-        for (size_t i = 0; i < cleaned_graph.size(); ++i)
-        {
-            for (int neighbor_idx : cleaned_graph[i].neighbor_indices)
+
+            if (best_size == 0)
             {
-                if (neighbor_idx < 0 || neighbor_idx >= (int)cleaned_graph.size())
+                ROS_WARN("[normalizeCellGraph] Dropping cell %zu: no valid ceiling/floor columns",
+                         old_idx);
+                continue;
+            }
+
+            CellNode repaired = source;
+            repaired.ceiling.clear();
+            repaired.floor.clear();
+            repaired.neighbor_indices.clear();
+            repaired.parentIndex = INT_MAX;
+            repaired.isVisited = false;
+            repaired.cellIndex = static_cast<int>(cleaned_graph.size());
+
+            for (size_t i = best_begin; i < best_begin + best_size; ++i)
+            {
+                repaired.ceiling.emplace_back(columns[i].first);
+                repaired.floor.emplace_back(columns[i].second);
+            }
+
+            if (repaired.ceiling.size() != source.ceiling.size() ||
+                repaired.floor.size() != source.floor.size())
+            {
+                ++repaired_count;
+                ROS_WARN("[normalizeCellGraph] Repaired cell %zu: ceiling %zu->%zu, floor %zu->%zu",
+                         old_idx, source.ceiling.size(), repaired.ceiling.size(),
+                         source.floor.size(), repaired.floor.size());
+            }
+
+            old_to_new[old_idx] = repaired.cellIndex;
+            cleaned_graph.emplace_back(std::move(repaired));
+        }
+
+        auto add_neighbor = [&cleaned_graph](int from, int to)
+        {
+            if (from < 0 || to < 0 ||
+                from >= static_cast<int>(cleaned_graph.size()) ||
+                to >= static_cast<int>(cleaned_graph.size()) ||
+                from == to)
+            {
+                return;
+            }
+
+            auto& neighbors = cleaned_graph[from].neighbor_indices;
+            if (std::find(neighbors.begin(), neighbors.end(), to) == neighbors.end())
+            {
+                neighbors.emplace_back(to);
+            }
+        };
+
+        for (size_t old_idx = 0; old_idx < original_count; ++old_idx)
+        {
+            const int new_idx = old_to_new[old_idx];
+            if (new_idx < 0)
+            {
+                continue;
+            }
+
+            for (int old_neighbor : cell_graph[old_idx].neighbor_indices)
+            {
+                if (old_neighbor < 0 ||
+                    old_neighbor >= static_cast<int>(original_count))
                 {
-                    ROS_ERROR("[cleanInvalidCells] After cleaning, cell %zu still has invalid neighbor %d!",
-                              i, neighbor_idx);
-                    // 移除无效邻居
-                    auto& neighbors = cleaned_graph[i].neighbor_indices;
-                    neighbors.erase(std::remove(neighbors.begin(), neighbors.end(), neighbor_idx), neighbors.end());
+                    ROS_WARN("[normalizeCellGraph] Cell %zu has invalid neighbor %d",
+                             old_idx, old_neighbor);
+                    continue;
+                }
+
+                const int new_neighbor = old_to_new[old_neighbor];
+                if (new_neighbor >= 0)
+                {
+                    add_neighbor(new_idx, new_neighbor);
+                    add_neighbor(new_neighbor, new_idx);
                 }
             }
         }
-        
-        // 替换原graph
-        cell_graph = std::move(cleaned_graph);
-        
-        ROS_INFO("[cleanInvalidCells] Cleanup completed. Original: %zu cells, Remaining: %zu cells",
-                 cell_graph.size() + invalid_count, cell_graph.size());
-        
-        return cell_graph.size();
+
+        cell_graph.swap(cleaned_graph);
+        ROS_INFO("[normalizeCellGraph] Completed. Original: %zu, repaired: %zu, removed: %zu, remaining: %zu",
+                 original_count, repaired_count,
+                 original_count - cell_graph.size(), cell_graph.size());
+
+        return static_cast<int>(cell_graph.size());
     }
 
     void CoveragePlanner::extractContours(const cv::Mat &original_map, std::vector<std::vector<cv::Point>> &wall_contours, std::vector<std::vector<cv::Point>> &obstacle_contours, int robot_radius)
@@ -3609,7 +3631,7 @@ namespace coverageplanner
         }
 
         ROS_INFO("[filterSlice] Kept %d events, filtered %d events", kept_count, filtered_count);
-        ROS_INFO("[filterSlice] Size of filterSlice is %d", filtered_slice.size());
+        ROS_INFO("[filterSlice] Size of filterSlice is %zu", filtered_slice.size());
 
         return filtered_slice;
     }
