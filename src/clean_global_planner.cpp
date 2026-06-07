@@ -1,9 +1,5 @@
-// #include "clean_global_planner/coverage_planner.hpp"
 #include <clean_global_planner/clean_global_planner.h>
 #include <pluginlib/class_list_macros.h>
-#include <visualization_msgs/Marker.h>
-#include <hantewin_util/logsend/logsend.h>
-#include <hantewin_util/common/common.h>
 #include <hantewin_util/common/read_config.h>
 
 // register this planner as a BaseGlobalPlanner plugin
@@ -20,70 +16,50 @@ namespace clean_global_planner
 
   void CleanGlobalPlanner::initialize(std::string name, costmap_2d::Costmap2DROS *costmap_ros)
   {
-    initialized_ = false;
-    if (!initialized_)
+    if (initialized_)
     {
-      costmap_ros_ = nullptr;
-      costmap_ = nullptr;
-      tf_listener_ = nullptr;
-      if (dsrv_)
-      {
-        dsrv_.reset();
-      }
-
-      ROS_INFO("===>> CleanGlobalPlanner,  initialize <<====");
-      ros::NodeHandle private_nh("~/" + name);
-      ros::NodeHandle nh;
-
-      costmap_ros_ = costmap_ros;
-      costmap_ = costmap_ros_->getCostmap();
-      tf_listener_ = new tf::TransformListener();
-      origin_x_ = costmap_->getOriginX();
-      origin_y_ = costmap_->getOriginY();
-      map_width_ = costmap_->getSizeInMetersX();
-      map_height_ = costmap_->getSizeInMetersY();
-      resolution_ = costmap_->getResolution();
-      global_frame_id = costmap_ros_->getGlobalFrameID();
-      package_path = ros::package::getPath("clean_global_planner");
-
-
-      std::string namespace_str = private_nh.getNamespace();
-      ROS_INFO("costmap, origin_x: %f", origin_x_);
-      ROS_INFO("costmap, origin_y: %f", origin_y_);
-      ROS_INFO("costmap, map_width: %f", map_width_);
-      ROS_INFO("costmap, map_height: %f", map_height_);
-      ROS_INFO("costmap, resolution: %f", resolution_);
-      ROS_INFO("costmap_ros, getGlobalFrameID: %s", global_frame_id.c_str());
-      ROS_INFO("costmap_ros, namespace: %s", namespace_str.c_str());
-      ROS_INFO("costmap_ros, packagepath: %s", package_path.c_str());
-
-      // 加载参数
-      private_nh.param("coverage_radius", coverage_radius_, 0.5);
-      private_nh.param("safety_distance", safety_distance_, 0.1);
-      private_nh.param("clean_factor", clean_factor_, 1.0);
-      private_nh.param("is_receive_region", is_receive_region_, false);
-      private_nh.param("has_boundary", has_boundary_, false);
-      private_nh.param("use_shrink", use_shrink_, false);
-      private_nh.param("static_obstacle_avoidance_first", static_obstacle_avoidance_first_, false);
-      // 2026-03-25, HTW_TJ, new add
-      grid_sub = nh.subscribe("map", 10, &CleanGlobalPlanner::gridCallback, this);
-
-      region_sub_ = nh.subscribe<hantewin_msgs::cleanRegion>("/single_clean_region_info", 10, &CleanGlobalPlanner::regionCallBack, this);
-
-      // 初始化发布器
-      plan_pub_ = private_nh.advertise<nav_msgs::Path>("plan", 1, true);
-      boundary_pub_ = nh.advertise<geometry_msgs::PolygonStamped>("coverage_boundary", 1, true);
-
-      initialized_ = true;
-      dsrv_ = boost::make_shared< dynamic_reconfigure::Server<clean_global_planner::CleanGlobalPlannerConfig> >(private_nh);
-      dynamic_reconfigure::Server<clean_global_planner::CleanGlobalPlannerConfig>::CallbackType cb = boost::bind(&CleanGlobalPlanner::reconfigureCB, this, _1, _2);
-      dsrv_->setCallback(cb);
-
-
-      ROS_INFO("=== CleanGlobalPlanner, initialized successfully !!! ===");
-    }
-    else
       ROS_WARN("This planner has already been initialized... doing nothing");
+      return;
+    }
+
+    ROS_INFO("===>> CleanGlobalPlanner,  initialize <<====");
+    ros::NodeHandle private_nh("~/" + name);
+    ros::NodeHandle nh;
+
+    costmap_ros_ = costmap_ros;
+    costmap_ = costmap_ros_->getCostmap();
+    tf_listener_ = new tf::TransformListener();
+    resolution_ = costmap_->getResolution();
+    global_frame_id = costmap_ros_->getGlobalFrameID();
+    package_path = ros::package::getPath("clean_global_planner");
+
+    ROS_INFO("costmap, resolution: %f", resolution_);
+    ROS_INFO("costmap_ros, getGlobalFrameID: %s", global_frame_id.c_str());
+    ROS_INFO("costmap_ros, namespace: %s", private_nh.getNamespace().c_str());
+    ROS_INFO("costmap_ros, packagepath: %s", package_path.c_str());
+
+    private_nh.param("coverage_radius", coverage_radius_, 0.5);
+    private_nh.param("safety_distance", safety_distance_, 0.1);
+    private_nh.param("clean_factor", clean_factor_, 1.0);
+    private_nh.param("smooth_factor", smooth_factor_, 1.0);
+    private_nh.param("is_receive_region", is_receive_region_, false);
+    private_nh.param("has_boundary", has_boundary_, false);
+    private_nh.param("use_shrink", use_shrink_, false);
+    private_nh.param("static_obstacle_avoidance_first", static_obstacle_avoidance_first_, false);
+
+    region_sub_ = nh.subscribe<hantewin_msgs::cleanRegion>(
+        "/single_clean_region_info", 10, &CleanGlobalPlanner::regionCallBack, this);
+    plan_pub_ = private_nh.advertise<nav_msgs::Path>("plan", 1, true);
+    boundary_pub_ = nh.advertise<geometry_msgs::PolygonStamped>("coverage_boundary", 1, true);
+
+    dsrv_ = boost::make_shared<
+        dynamic_reconfigure::Server<clean_global_planner::CleanGlobalPlannerConfig> >(private_nh);
+    dynamic_reconfigure::Server<clean_global_planner::CleanGlobalPlannerConfig>::CallbackType cb =
+        boost::bind(&CleanGlobalPlanner::reconfigureCB, this, _1, _2);
+    dsrv_->setCallback(cb);
+
+    initialized_ = true;
+    ROS_INFO("=== CleanGlobalPlanner, initialized successfully !!! ===");
   }
 
   void CleanGlobalPlanner::reconfigureCB(clean_global_planner::CleanGlobalPlannerConfig &config, uint32_t level)
@@ -92,6 +68,7 @@ namespace clean_global_planner
     coverage_radius_ = config.coverage_radius;
     safety_distance_ = config.safety_distance;
     clean_factor_ = config.clean_factor;
+    smooth_factor_ = config.smooth_factor;
     is_receive_region_ = config.is_receive_region;
     has_boundary_ = config.has_boundary;
     use_shrink_ = config.use_shrink;
@@ -103,7 +80,8 @@ namespace clean_global_planner
     std::map<std::string, std::string> paramMap = readConfig.readAllParam();
     paramMap["/CleanGlobalPlanner/coverage_radius"] = std::to_string(coverage_radius_);
     paramMap["/CleanGlobalPlanner/safety_distance"] = std::to_string(safety_distance_);
-     paramMap["/CleanGlobalPlanner/clean_factor"] = std::to_string(clean_factor_);
+    paramMap["/CleanGlobalPlanner/clean_factor"] = std::to_string(clean_factor_);
+    paramMap["/CleanGlobalPlanner/smooth_factor"] = std::to_string(smooth_factor_);
     paramMap["/CleanGlobalPlanner/is_receive_region"] = is_receive_region_ == true ? "True" : "False";
     paramMap["/CleanGlobalPlanner/has_boundary"] = has_boundary_== true ? "True" : "False";
     paramMap["/CleanGlobalPlanner/use_shrink"] = use_shrink_== true ? "True" : "False";
@@ -125,6 +103,7 @@ namespace clean_global_planner
     ROS_INFO("\033[32m CleanGlobalPlanner, reconfigureCB, coverage_radius: %f \033[0m", coverage_radius_);
     ROS_INFO("\033[32m CleanGlobalPlanner, reconfigureCB, safety_distance: %f \033[0m", safety_distance_);
     ROS_INFO("\033[32m CleanGlobalPlanner, reconfigureCB, clean_factor: %f \033[0m", clean_factor_);
+    ROS_INFO("\033[32m CleanGlobalPlanner, reconfigureCB, smooth_factor: %f \033[0m", smooth_factor_);
     ROS_INFO("\033[32m CleanGlobalPlanner, reconfigureCB, is_receive_region: %d \033[0m", is_receive_region_);
     ROS_INFO("\033[32m CleanGlobalPlanner, reconfigureCB, has_boundary: %d \033[0m", has_boundary_);
     ROS_INFO("\033[32m CleanGlobalPlanner, reconfigureCB, use_shrink_: %d \033[0m", use_shrink_);
@@ -157,95 +136,76 @@ namespace clean_global_planner
     }
     plan.clear();
 
-    std::vector<geometry_msgs::PoseStamped> full_path;
-    generateBoustrophedonPath(full_path, start);
-
-    if (full_path.empty()) {
+    generateBoustrophedonPath(plan, start);
+    if (plan.empty()) {
         ROS_ERROR("牛耕路径生成失败！");
         return false;
     }
 
-    // 步骤1：找到离当前起点最近的路径点
-    int nearest_idx = 0;
-    double min_dist = INFINITY;
-    for (int i = 0; i < full_path.size(); ++i) {
-        double dx = full_path[i].pose.position.x - start.pose.position.x;
-        double dy = full_path[i].pose.position.y - start.pose.position.y;
-        double dist = hypot(dx, dy);
-        if (dist < min_dist) {
-            min_dist = dist;
-            nearest_idx = i;
-        }
-    }
-    ROS_INFO("找到最近路径点, 索引：%d, 距离：%f", nearest_idx, min_dist);
-
-    // 步骤2：构建最终路径
-    std::vector<geometry_msgs::PoseStamped> final_path;
-
-    for (int i = 0; i < full_path.size(); ++i) {
-        final_path.push_back(full_path[i]);
-    }
-    
-    // 步骤3：优化路径朝向，确保平滑过渡
-    for (int i = 0; i < final_path.size(); ++i) {
-        // 对于每个点，计算其前进方向
-        if (i < final_path.size() - 1) {
-            double dx = final_path[i+1].pose.position.x - final_path[i].pose.position.x;
-            double dy = final_path[i+1].pose.position.y - final_path[i].pose.position.y;
-            double yaw = atan2(dy, dx);
-            final_path[i].pose.orientation = tf::createQuaternionMsgFromYaw(yaw);
-        } else if (i > 0) {
-            // 最后一个点保持前一个点的方向
-            final_path[i].pose.orientation = final_path[i-1].pose.orientation;
-        }
-    }
-
-    // 步骤4：添加额外的平滑处理
-    // 对方向进行平滑滤波，避免急转弯
-    for (int i = 1; i < final_path.size() - 1; ++i) {
-        double yaw_prev = tf::getYaw(final_path[i-1].pose.orientation);
-        double yaw_current = tf::getYaw(final_path[i].pose.orientation);
-        double yaw_next = tf::getYaw(final_path[i+1].pose.orientation);
-
-        // 计算角度差异
-        double diff1 = angles::shortest_angular_distance(yaw_prev, yaw_current);
-        double diff2 = angles::shortest_angular_distance(yaw_current, yaw_next);
-
-        // 如果角度变化太大，进行平滑处理
-        if (fabs(diff1) > M_PI/4 || fabs(diff2) > M_PI/4) {
-            double smoothed_yaw = yaw_prev + diff1 * 0.5 + diff2 * 0.3;
-            final_path[i].pose.orientation = tf::createQuaternionMsgFromYaw(smoothed_yaw);
-        }
-    }
-
-    plan = final_path;
+    updatePathOrientations(plan);
 
     // 发布可视化路径
-    if (!plan.empty())
-    {
-      auto& last_pose = plan.back();
-      double dx = last_pose.pose.position.x - goal.pose.position.x;
-      double dy = last_pose.pose.position.y - goal.pose.position.y;
-      ROS_INFO("路径终点与目标点距离: %f", sqrt(dx*dx + dy*dy));
-      nav_msgs::Path path;
-      path.header.frame_id = global_frame_id;
-      path.header.stamp = ros::Time::now();
-      path.poses = plan;
-      plan_pub_.publish(path);
-    }
+    const auto& last_pose = plan.back();
+    ROS_INFO("路径终点与目标点距离: %f",
+             std::hypot(last_pose.pose.position.x - goal.pose.position.x,
+                        last_pose.pose.position.y - goal.pose.position.y));
+    nav_msgs::Path path;
+    path.header.frame_id = global_frame_id;
+    path.header.stamp = ros::Time::now();
+    path.poses = plan;
+    plan_pub_.publish(path);
 
     return true;
   }
-  
-  void CleanGlobalPlanner::gridCallback(const nav_msgs::OccupancyGridConstPtr& msg)
+
+  void CleanGlobalPlanner::updatePathOrientations(
+      std::vector<geometry_msgs::PoseStamped> &path) const
   {
-    original_grid = *msg; // 保存原始地图
+    if (path.size() < 2)
+    {
+      return;
+    }
 
+    for (size_t i = 0; i + 1 < path.size(); ++i)
+    {
+      const double dx = path[i + 1].pose.position.x - path[i].pose.position.x;
+      const double dy = path[i + 1].pose.position.y - path[i].pose.position.y;
+      path[i].pose.orientation = tf::createQuaternionMsgFromYaw(std::atan2(dy, dx));
+    }
+    path.back().pose.orientation = path[path.size() - 2].pose.orientation;
 
+    for (size_t i = 1; i + 1 < path.size(); ++i)
+    {
+      const double yaw_prev = tf::getYaw(path[i - 1].pose.orientation);
+      const double yaw_current = tf::getYaw(path[i].pose.orientation);
+      const double yaw_next = tf::getYaw(path[i + 1].pose.orientation);
+      const double diff_prev =
+          angles::shortest_angular_distance(yaw_prev, yaw_current);
+      const double diff_next =
+          angles::shortest_angular_distance(yaw_current, yaw_next);
+
+      if (smooth_factor_ <= 0.0 ||
+          (std::fabs(diff_prev) <= M_PI / 4 &&
+           std::fabs(diff_next) <= M_PI / 4))
+      {
+        continue;
+      }
+
+      const double target_yaw =
+          yaw_prev + diff_prev * 0.5 + diff_next * 0.3;
+      const double smooth_delta =
+          angles::shortest_angular_distance(yaw_current, target_yaw);
+      path[i].pose.orientation = tf::createQuaternionMsgFromYaw(
+          yaw_current + smooth_factor_ * smooth_delta);
+    }
   }
 
   // HTW_FGX, new add, 调用全覆盖算法规划
   void CleanGlobalPlanner::generateBoustrophedonPath(std::vector<geometry_msgs::PoseStamped> &path, const geometry_msgs::PoseStamped &start) {
+    if (boundary_.polygon.points.empty()) {
+        ROS_ERROR("工作区域边界为空！");
+        return;
+    }
 
     // 1. 计算工作区域边界
     double min_x, min_y, max_x, max_y;
@@ -271,7 +231,7 @@ namespace clean_global_planner
 
     // 3. 绘制原始工作区域多边形
     std::vector<std::vector<cv::Point>> polygon_points(1);
-    for (const auto& pt : t_region) {
+    for (const auto& pt : boundary_.polygon.points) {
         int px = static_cast<int>((pt.x - min_x) / resolution_);
         int py = height - 1 - static_cast<int>((pt.y - min_y) / resolution_);
 
@@ -351,9 +311,6 @@ namespace clean_global_planner
       }
     }
 
-    // 保存处理后的地图用于验证
-    cv::imwrite("/home/hantewin/hbox/hbox_ws/clean_map_final.png", clean_map);
-
     // 7. 执行覆盖率路径规划（基于收缩后的区域）
     int robot_radius_pixels = static_cast<int>(coverage_radius_ / resolution_);
     int clean_pixels = robot_radius_pixels * clean_factor_;
@@ -389,31 +346,16 @@ namespace clean_global_planner
         path.push_back(pose);
     }
 
-    // 10. 计算路径点朝向
-    for (size_t i = 0; i < path.size(); ++i) {
-        double yaw = 0;
-        if (i < path.size() - 1) {
-            double dx = path[i+1].pose.position.x - path[i].pose.position.x;
-            double dy = path[i+1].pose.position.y - path[i].pose.position.y;
-            yaw = std::atan2(dy, dx);
-        }
-        path[i].pose.orientation = tf::createQuaternionMsgFromYaw(yaw);
-    }
   }
 
   void CleanGlobalPlanner::regionCallBack(const hantewin_msgs::cleanRegion::ConstPtr &region_msg)
   {
     ROS_INFO("CleanGlobalPlanner, regionCallBack, receiver region ===>>>");
-    region_info = *region_msg;
-    clean_mode = region_msg->mode;
-    clean_id = region_info.id;
-    clean_type = region_info.type;
+    ROS_INFO("regionCallBack, clean region id: %s", region_msg->id.c_str());
+    ROS_INFO("regionCallBack, clean region type: %d", region_msg->type);
+    ROS_INFO("regionCallBack, clean region mode: %d", region_msg->mode);
 
-    ROS_INFO("regionCallBack, clean region id: %s", clean_id.c_str());
-    ROS_INFO("regionCallBack, clean region type: %d", clean_type);
-    ROS_INFO("regionCallBack, clean region mode: %d", clean_mode);
-
-    int region_points_size = region_info.points.size();
+    const size_t region_points_size = region_msg->points.size();
     if (region_points_size < 4)
     {
       ROS_WARN("the region have points numbers lower 4");
@@ -423,47 +365,18 @@ namespace clean_global_planner
     geometry_msgs::PolygonStamped polygon_msgs;
     polygon_msgs.header.frame_id = "map";
     polygon_msgs.header.stamp = ros::Time::now();
-    std::vector<geometry_msgs::Point32> points;
-
-
-    // 2025-08-14, HTW_TJ, new add
-    std::vector<fPoint_t>().swap(t_region) ;
-    fPoint_t fpt;
-
-    geometry_msgs::Point32 pt32;
-    geometry_msgs::Point32 pt32_center;
-    pt32_center.x = 0;
-    pt32_center.y = 0;
-    for (int i = 0; i < region_points_size; i++)
+    polygon_msgs.polygon.points.reserve(region_points_size);
+    for (const auto& region_point : region_msg->points)
     {
-      pt32_center.x = pt32_center.x + (float)region_info.points[i].x;
-      pt32_center.y = pt32_center.y + (float)region_info.points[i].y;
+      geometry_msgs::Point32 point;
+      point.x = region_point.x;
+      point.y = region_point.y;
+      polygon_msgs.polygon.points.push_back(point);
     }
-    pt32_center.x /= (region_points_size * 1.0);
-    pt32_center.y /= (region_points_size * 1.0);
 
-    // 2025-08-14, HTW_TJ, new add
-    for(int i = 0; i < region_points_size; i++)
-    {
-      double dx =  (float)region_info.points[i].x - pt32_center.x;
-      double dy =  (float)region_info.points[i].y - pt32_center.y;
-      double angle = std::atan2(dy, dx+0.001);
-      double dist = std::hypot(dy, dx);
-      pt32.x = region_info.points[i].x = pt32_center.x + dist * std::cos(angle);
-      pt32.y = region_info.points[i].y = pt32_center.y + dist * std::sin(angle);
-      points.push_back(pt32);
-
-      // 2025-08-14, HTW_TJ, new add
-      fpt.x = pt32.x;
-      fpt.y = pt32.y;
-      t_region.push_back(fpt);
-    }
-    polygon_msgs.polygon.points = points; // 注入点集
-    std::vector<geometry_msgs::Point32>().swap(points);
     setBoundary(polygon_msgs);
-
-    is_receive_region_ = true;
-    ROS_INFO("is_receive_region is true !");
+    is_receive_region_ = has_boundary_;
+    ROS_INFO("is_receive_region is %s", is_receive_region_ ? "true" : "false");
     ROS_INFO("<<<===");
   }
 
@@ -559,61 +472,6 @@ namespace clean_global_planner
       ROS_ERROR("Failed to transform polygon from '%s' to '%s': %s", in_polygon.header.frame_id.c_str(), target_frame.c_str(), ex.what());
       return false;
     }
-  }
-
-  bool CleanGlobalPlanner::transformPose(const std::string &target_frame, const geometry_msgs::PoseStamped &in_pose, geometry_msgs::PoseStamped &out_pose) const
-  {
-    if (in_pose.header.frame_id == target_frame)
-    {
-      out_pose = in_pose;
-      return true;
-    }
-
-    try
-    {
-      tf_listener_->waitForTransform(target_frame, in_pose.header.frame_id, in_pose.header.stamp, ros::Duration(1.0));
-      tf_listener_->transformPose(target_frame, in_pose, out_pose);
-      return true;
-    }
-    catch (tf::TransformException &ex)
-    {
-      ROS_ERROR("TF transform failed: %s", ex.what());
-      return false;
-    }
-  }
-
-  //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-  // 解析CSV行数据
-  geometry_msgs::PoseStamped CleanGlobalPlanner::parseCSVLine(const std::string &line)
-  {
-    std::istringstream ss(line);
-    std::string token;
-    std::vector<double> values;
-
-    while (std::getline(ss, token, ','))
-    {
-      try
-      {
-        values.push_back(std::stod(token));
-      }
-      catch (...)
-      {
-        ROS_WARN("Invalid data format: %s", token.c_str());
-      }
-    }
-
-    geometry_msgs::PoseStamped pose;
-    if (values.size() >= 7)
-    {
-      pose.pose.position.x = values[1];
-      pose.pose.position.y = values[2];
-      pose.pose.position.z = values[3];
-      pose.pose.orientation.x = values[4];
-      pose.pose.orientation.y = values[5];
-      pose.pose.orientation.z = values[6];
-      pose.pose.orientation.w = values[7];
-    }
-    return pose;
   }
 
 };
