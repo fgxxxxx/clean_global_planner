@@ -2,10 +2,10 @@ CleanGlobalPlanner:
   coverage_radius: 0.4
   safety_distance: 0.1
   clean_factor: 1.5
+  smooth_factor: 1.0
   is_receive_region: False
   has_boundary: False
   use_shrink: True
-
 
 
 
