@@ -1,0 +1,7 @@
+<library path="lib/libclean_global_planner">
+  <class name="clean_global_planner/CleanGlobalPlanner" type="clean_global_planner::CleanGlobalPlanner" base_class_type="nav_core::BaseGlobalPlanner">
+    <description>
+      A simple planner that seeks to place a legal clean_global_planner of the robot
+    </description>
+  </class>
+</library>
